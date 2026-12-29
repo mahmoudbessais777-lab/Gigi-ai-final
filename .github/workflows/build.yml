@@ -79,7 +79,7 @@ jobs:
               f.write(content)
           '
 
-          # 3. إصلاح خطأ Dns في MainActivity.kt (تحويل Lambda إلى object : okhttp3.Dns)
+          # 3. إصلاح خطأ Dns في MainActivity.kt مع الحفاظ على الإرجاع التلقائي عبر run
           python3 -c '
           import re
           path = "'"$PROJECT_DIR"'/app/src/main/java/com/bestiati/app/MainActivity.kt"
@@ -109,16 +109,16 @@ jobs:
               arrow = inner.find("->")
               if arrow != -1:
                   param = inner[:arrow].strip()
-                  body = inner[arrow + 2:].replace("return@dns", "return@lookup")
+                  body = inner[arrow + 2:].replace("return@dns", "return@run")
               else:
                   param = "it"
-                  body = inner.replace("return@dns", "return@lookup")
+                  body = inner.replace("return@dns", "return@run")
 
-              replacement = f".dns(object : okhttp3.Dns {{\n    override fun lookup({param}: String): List<java.net.InetAddress> {{{body}\n    }}\n}})"
+              replacement = f".dns(object : okhttp3.Dns {{\n    override fun lookup({param}: String): List<java.net.InetAddress> = run {{{body}\n    }}\n}})"
               code = code[:start] + replacement + code[end:]
               with open(path, "w") as f:
                   f.write(code)
-              print("Successfully patched .dns in MainActivity.kt")
+              print("Successfully patched .dns with run in MainActivity.kt")
           '
 
       - name: Set up JDK 21
