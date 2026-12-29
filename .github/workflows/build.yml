@@ -51,25 +51,20 @@ jobs:
 
           echo "Project found: $PROJECT_DIR"
 
-      - name: Configure Kotlin 2.2
+      - name: Print and Patch Gradle files
         shell: bash
         run: |
-          # تحديث إصدار Kotlin في ملفات الإعدادات بدقة دون المساس ببقية الإضافات
-          find "$PROJECT_DIR" -type f \( -name "*.kts" -o -name "*.toml" \) -exec sed -i -E 's/("org\.jetbrains\.kotlin\.android"[[:space:]]*version[[:space:]]*")[0-9]+\.[0-9]+\.[0-9]+(")/\12.2.0\2/g' {} +
-          find "$PROJECT_DIR" -type f \( -name "*.kts" -o -name "*.toml" \) -exec sed -i -E 's/("org\.jetbrains\.kotlin\.plugin\.compose"[[:space:]]*version[[:space:]]*")[0-9]+\.[0-9]+\.[0-9]+(")/\12.2.0\2/g' {} +
-          find "$PROJECT_DIR" -type f -name "libs.versions.toml" -exec sed -i -E 's/^(kotlin[[:space:]]*=[[:space:]]*")[0-9]+\.[0-9]+\.[0-9]+(")/\12.2.0\2/g' {} +
+          echo "=== BEFORE PATCH ==="
+          cat "$PROJECT_DIR/build.gradle.kts" || true
+          cat "$PROJECT_DIR/gradle/libs.versions.toml" || true
 
-          # تفعيل Kotlin 2.2 وتجاوز تعارضات البيانات الوصفية بأمان
-          cat << 'EOF' >> "$PROJECT_DIR/app/build.gradle.kts"
+          # تحديث إصدار إضافة Kotlin في جميع الملفات الممكنة إلى 2.2.0
+          find "$PROJECT_DIR" -type f \( -name "*.kts" -o -name "*.toml" \) -exec sed -i -E 's/(org\.jetbrains\.kotlin\.[a-zA-Z0-9._-]+["'\'')][[:space:]]*version[[:space:]]*["'\''])[0-9]+\.[0-9]+\.[0-9]+(["'\''])/\12.2.0\2/g' {} +
+          find "$PROJECT_DIR" -type f -name "libs.versions.toml" -exec sed -i -E 's/^(kotlin[a-zA-Z0-9_-]*[[:space:]]*=[[:space:]]*")[0-9]+\.[0-9]+\.[0-9]+(")/\12.2.0\2/g' {} +
 
-          tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-              compilerOptions {
-                  languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
-                  apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
-                  freeCompilerArgs.add("-Xskip-metadata-version-check")
-              }
-          }
-          EOF
+          echo "=== AFTER PATCH ==="
+          cat "$PROJECT_DIR/build.gradle.kts" || true
+          cat "$PROJECT_DIR/gradle/libs.versions.toml" || true
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
