@@ -51,19 +51,19 @@ jobs:
 
           echo "Project found: $PROJECT_DIR"
 
-      - name: Patch Kotlin version and build script
+      - name: Patch Kotlin, Gradle, and MainActivity Dns
         shell: bash
         run: |
-          # ضبط إصدار Kotlin على 2.2.20 المستقر لدعم ميزات 2.2 وتجنب تعارضات 2.4
+          # 1. ضبط إصدار Kotlin على 2.2.20 المستقر
           sed -i 's/version "2\.[0-9]\+\.[0-9]\+"/version "2.2.20"/g' "$PROJECT_DIR/build.gradle.kts"
 
-          # إصلاح كتلة compilerOptions في app/build.gradle.kts وإضافة تجاوز فحص البيانات الوصفية
+          # 2. إصلاح إعدادات compilerOptions في app/build.gradle.kts
           python3 -c '
+          import re
           path = "'"$PROJECT_DIR"'/app/build.gradle.kts"
           with open(path, "r") as f:
               content = f.read()
 
-          import re
           content = re.sub(r"kotlinOptions\s*\{[^}]*compilerOptions\s*\{[^}]*\}[^}]*\}", "", content, flags=re.DOTALL)
           content = re.sub(r"compilerOptions\s*\{[^}]*\}", "", content, flags=re.DOTALL)
 
@@ -77,6 +77,48 @@ jobs:
           """
           with open(path, "w") as f:
               f.write(content)
+          '
+
+          # 3. إصلاح خطأ Dns في MainActivity.kt (تحويل Lambda إلى object : okhttp3.Dns)
+          python3 -c '
+          import re
+          path = "'"$PROJECT_DIR"'/app/src/main/java/com/bestiati/app/MainActivity.kt"
+          with open(path, "r") as f:
+              code = f.read()
+
+          m = re.search(r"\.dns\s*\(?\s*\{", code)
+          if m:
+              start = m.start()
+              brace_open = code.find("{", start)
+              depth = 0
+              i = brace_open
+              while i < len(code):
+                  if code[i] == "{":
+                      depth += 1
+                  elif code[i] == "}":
+                      depth -= 1
+                      if depth == 0:
+                          break
+                  i += 1
+              brace_close = i
+              end = brace_close + 1
+              if end < len(code) and code[end] == ")":
+                  end += 1
+
+              inner = code[brace_open + 1:brace_close]
+              arrow = inner.find("->")
+              if arrow != -1:
+                  param = inner[:arrow].strip()
+                  body = inner[arrow + 2:].replace("return@dns", "return@lookup")
+              else:
+                  param = "it"
+                  body = inner.replace("return@dns", "return@lookup")
+
+              replacement = f".dns(object : okhttp3.Dns {{\n    override fun lookup({param}: String): List<java.net.InetAddress> {{{body}\n    }}\n}})"
+              code = code[:start] + replacement + code[end:]
+              with open(path, "w") as f:
+                  f.write(code)
+              print("Successfully patched .dns in MainActivity.kt")
           '
 
       - name: Set up JDK 21
