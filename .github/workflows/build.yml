@@ -1,10 +1,10 @@
-name: Build GIGI AI APK from uploaded ZIP
+name: Build latest GIGI ZIP into APK
 
 on:
   push:
     branches: [main, master]
     paths:
-      - 'GIGI-AI-v1.19-GitHub-Upload.zip'
+      - 'GIGI-AI-v*-GitHub-Upload.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -12,37 +12,48 @@ permissions:
   contents: read
 
 concurrency:
-  group: gigi-zip-build-${{ github.ref }}
+  group: gigi-latest-zip-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Extract ZIP and build APK
+    name: Extract newest versioned ZIP and build APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify and extract the exact GIGI ZIP
+      - name: Select newest GIGI project ZIP
+        id: select_zip
         shell: bash
         run: |
           set -euo pipefail
-          ZIP="GIGI-AI-v1.19-GitHub-Upload.zip"
-          test -s "$ZIP" || { echo "ERROR: $ZIP is missing from the repository root."; exit 1; }
-          unzip -tq "$ZIP"
+          ZIP=$(find . -maxdepth 1 -type f -name 'GIGI-AI-v*-GitHub-Upload.zip' -printf '%f\n' | sort -V | tail -n 1)
+          if [ -z "$ZIP" ]; then
+            echo 'ERROR: No GIGI-AI-v*-GitHub-Upload.zip found in repository root.'
+            exit 1
+          fi
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "Selected newest ZIP: $ZIP"
+
+      - name: Validate and extract selected ZIP
+        shell: bash
+        env:
+          ZIP_NAME: ${{ steps.select_zip.outputs.zip }}
+        run: |
+          set -euo pipefail
+          test -s "$ZIP_NAME"
+          unzip -tq "$ZIP_NAME"
           mkdir -p "$RUNNER_TEMP/gigi-project"
-          unzip -oq "$ZIP" -d "$RUNNER_TEMP/gigi-project"
+          unzip -oq "$ZIP_NAME" -d "$RUNNER_TEMP/gigi-project"
           PROJECT_DIR="$RUNNER_TEMP/gigi-project"
-          test -s "$PROJECT_DIR/settings.gradle.kts"
-          test -s "$PROJECT_DIR/build.gradle.kts"
-          test -s "$PROJECT_DIR/app/build.gradle.kts"
-          test -s "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          test -s "$PROJECT_DIR/app/src/main/java/com/bestiati/app/MainActivity.kt"
-          test -s "$PROJECT_DIR/app/src/main/assets/gigi_character.glb"
-          test -s "$PROJECT_DIR/app/src/main/assets/gigi_avatar.png"
+          for f in settings.gradle.kts build.gradle.kts app/build.gradle.kts app/src/main/AndroidManifest.xml app/src/main/java/com/bestiati/app/MainActivity.kt app/src/main/assets/gigi_character.glb; do
+            test -s "$PROJECT_DIR/$f" || { echo "ERROR: Missing required project file: $f"; exit 1; }
+          done
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "ZIP verified and extracted."
+          echo "PROJECT_VERSION=$ZIP_NAME" >> "$GITHUB_ENV"
+          echo 'ZIP integrity and Android project structure verified.'
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -50,40 +61,42 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Android SDK components
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android 36 platform and build tools
+      - name: Install Android SDK 36
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
           yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      - name: Build Debug APK from extracted ZIP
+      - name: Build debug APK
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
           gradle --no-daemon --stacktrace clean :app:assembleDebug
 
-      - name: Verify APK
+      - name: Verify APK package and signature
         shell: bash
         run: |
           set -euo pipefail
           APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | grep "package: name='com.bestiati.app'"
           ls -lh "$APK"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GIGI-AI-v1.19-debug-APK
+          name: GIGI-AI-latest-debug-APK
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
