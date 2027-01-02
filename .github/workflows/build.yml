@@ -1,125 +1,48 @@
-name: Build GIGI AI APK
+name: Build GIGI AI APK from uploaded ZIP
 
 on:
-  workflow_dispatch:
   push:
     branches: [main, master]
+    paths:
+      - 'GIGI-AI-v1.19-GitHub-Upload.zip'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: gigi-zip-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: Extract ZIP and build APK
     runs-on: ubuntu-latest
-
+    timeout-minutes: 45
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find project ZIP
-        id: locate
+      - name: Verify and extract the exact GIGI ZIP
         shell: bash
         run: |
-          ZIP=$(find . -maxdepth 2 -type f -iname "*.zip" | head -n 1)
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: No project ZIP found in repository root."
-            exit 1
-          fi
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-          echo "Found: $ZIP"
-
-      - name: Extract project
-        shell: bash
-        run: |
-          mkdir -p extracted
-          unzip -q "${{ steps.locate.outputs.zip }}" -d extracted
-
-          SETTINGS=$(find extracted -name settings.gradle.kts -type f | head -n 1)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "ERROR: settings.gradle.kts not found in ZIP."
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS")
+          set -euo pipefail
+          ZIP="GIGI-AI-v1.19-GitHub-Upload.zip"
+          test -s "$ZIP" || { echo "ERROR: $ZIP is missing from the repository root."; exit 1; }
+          unzip -tq "$ZIP"
+          mkdir -p "$RUNNER_TEMP/gigi-project"
+          unzip -oq "$ZIP" -d "$RUNNER_TEMP/gigi-project"
+          PROJECT_DIR="$RUNNER_TEMP/gigi-project"
+          test -s "$PROJECT_DIR/settings.gradle.kts"
+          test -s "$PROJECT_DIR/build.gradle.kts"
+          test -s "$PROJECT_DIR/app/build.gradle.kts"
+          test -s "$PROJECT_DIR/app/src/main/AndroidManifest.xml"
+          test -s "$PROJECT_DIR/app/src/main/java/com/bestiati/app/MainActivity.kt"
+          test -s "$PROJECT_DIR/app/src/main/assets/gigi_character.glb"
+          test -s "$PROJECT_DIR/app/src/main/assets/gigi_avatar.png"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "ERROR: app/build.gradle.kts not found."
-            exit 1
-          fi
-
-          echo "Project found: $PROJECT_DIR"
-
-      - name: Patch Kotlin, Gradle, and MainActivity Dns
-        shell: bash
-        run: |
-          # 1. ضبط إصدار Kotlin على 2.2.20 المستقر
-          sed -i 's/version "2\.[0-9]\+\.[0-9]\+"/version "2.2.20"/g' "$PROJECT_DIR/build.gradle.kts"
-
-          # 2. إصلاح إعدادات compilerOptions في app/build.gradle.kts
-          python3 -c '
-          import re
-          path = "'"$PROJECT_DIR"'/app/build.gradle.kts"
-          with open(path, "r") as f:
-              content = f.read()
-
-          content = re.sub(r"kotlinOptions\s*\{[^}]*compilerOptions\s*\{[^}]*\}[^}]*\}", "", content, flags=re.DOTALL)
-          content = re.sub(r"compilerOptions\s*\{[^}]*\}", "", content, flags=re.DOTALL)
-
-          content += """
-          kotlin {
-              compilerOptions {
-                  jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
-                  freeCompilerArgs.add("-Xskip-metadata-version-check")
-              }
-          }
-          """
-          with open(path, "w") as f:
-              f.write(content)
-          '
-
-          # 3. إصلاح خطأ Dns في MainActivity.kt مع الحفاظ على الإرجاع التلقائي عبر run
-          python3 -c '
-          import re
-          path = "'"$PROJECT_DIR"'/app/src/main/java/com/bestiati/app/MainActivity.kt"
-          with open(path, "r") as f:
-              code = f.read()
-
-          m = re.search(r"\.dns\s*\(?\s*\{", code)
-          if m:
-              start = m.start()
-              brace_open = code.find("{", start)
-              depth = 0
-              i = brace_open
-              while i < len(code):
-                  if code[i] == "{":
-                      depth += 1
-                  elif code[i] == "}":
-                      depth -= 1
-                      if depth == 0:
-                          break
-                  i += 1
-              brace_close = i
-              end = brace_close + 1
-              if end < len(code) and code[end] == ")":
-                  end += 1
-
-              inner = code[brace_open + 1:brace_close]
-              arrow = inner.find("->")
-              if arrow != -1:
-                  param = inner[:arrow].strip()
-                  body = inner[arrow + 2:].replace("return@dns", "return@run")
-              else:
-                  param = "it"
-                  body = inner.replace("return@dns", "return@run")
-
-              replacement = f".dns(object : okhttp3.Dns {{\n    override fun lookup({param}: String): List<java.net.InetAddress> = run {{{body}\n    }}\n}})"
-              code = code[:start] + replacement + code[end:]
-              with open(path, "w") as f:
-                  f.write(code)
-              print("Successfully patched .dns with run in MainActivity.kt")
-          '
+          echo "ZIP verified and extracted."
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -127,21 +50,40 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Install Android SDK components
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 36 platform and build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          yes | sdkmanager --licenses >/dev/null || true
+
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
 
-      - name: Build Debug APK
+      - name: Build Debug APK from extracted ZIP
         shell: bash
         run: |
+          set -euo pipefail
           cd "$PROJECT_DIR"
           gradle --no-daemon --stacktrace clean :app:assembleDebug
 
-      - name: Upload APK
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          ls -lh "$APK"
+
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GIGI-AI-debug-APK
-          path: extracted/**/app/build/outputs/apk/debug/*.apk
+          name: GIGI-AI-v1.19-debug-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
